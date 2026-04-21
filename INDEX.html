@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard Célula FreeFlow</title>
+    
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f3f4f6; margin: 0; padding: 20px; }
+        .container { max-width: 1200px; margin: 0 auto; }
+        .header { background-color: #1e3a8a; color: white; padding: 20px; border-radius: 8px; margin-bottom: 20px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+        .card { background-color: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); margin-bottom: 20px; }
+        .kpi-container { display: flex; gap: 20px; margin-bottom: 20px; flex-wrap: wrap; }
+        .kpi-box { flex: 1; min-width: 250px; background-color: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); text-align: center; border-top: 4px solid #1e3a8a; }
+        .kpi-value { font-size: 36px; font-weight: bold; color: #1e3a8a; margin-top: 10px; }
+        .kpi-title { color: #6b7280; font-size: 14px; text-transform: uppercase; font-weight: bold; }
+        .chart-container { position: relative; height: 400px; width: 100%; }
+        .filter-container { margin-bottom: 20px; background-color: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); display: flex; align-items: center; gap: 15px; }
+        select { padding: 10px 15px; border-radius: 6px; border: 1px solid #d1d5db; font-size: 16px; min-width: 250px; cursor: pointer; outline: none; }
+        select:focus { border-color: #1e3a8a; }
+        .error-msg { background-color: #fee2e2; color: #b91c1c; padding: 15px; border-radius: 8px; margin-bottom: 20px; display: none; font-weight: bold; border-left: 4px solid #b91c1c; }
+        .success-msg { background-color: #dcfce3; color: #166534; padding: 10px; border-radius: 8px; margin-bottom: 20px; display: none; font-weight: bold; border-left: 4px solid #166534; }
+    </style>
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.2/papaparse.min.js"></script>
+</head>
+<body>
+
+<div class="container">
+    <div class="header">
+        <h1 style="margin:0;">📊 Painel de Desempenho - Célula FreeFlow</h1>
+        <p style="margin:5px 0 0 0;">Análise de Atividades e SLA</p>
+    </div>
+
+    <div id="mensagemErro" class="error-msg"></div>
+    
+    <div id="mensagemSucesso" class="success-msg">
+        ✅ Dados carregados com sucesso!
+    </div>
+
+    <div class="filter-container">
+        <label for="filtroProprietario" style="font-weight: bold; color: #374151;">👤 Filtrar por Proprietário:</label>
+        <select id="filtroProprietario" onchange="aplicarFiltro()">
+            <option value="Todos">Todos os Proprietários</option>
+        </select>
+    </div>
+
+    <div class="kpi-container">
+        <div class="kpi-box">
+            <div class="kpi-title">Total de Chamados</div>
+            <div class="kpi-value" id="kpi-total">0</div>
+        </div>
+        <div class="kpi-box">
+            <div class="kpi-title">Total de Horas Estimadas</div>
+            <div class="kpi-value" id="kpi-horas">0h</div>
+        </div>
+        <div class="kpi-box">
+            <div class="kpi-title">SLA Médio (Dias)</div>
+            <div class="kpi-value" id="kpi-sla">-</div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h3 style="margin-top:0; color: #374151; border-bottom: 1px solid #e5e7eb; padding-bottom: 10px;">Status das Atividades</h3>
+        <div class="chart-container">
+            <canvas id="statusChart"></canvas>
+        </div>
+    </div>
+</div>
+
+<script>
+    const csvUrl = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vSWsnSgNqUIkRsrAo3kxLlgFiQluMQHwzUCfVsLwMSzUkZzjJe9Nir9q5zCJiqey0taS6XWPGATeyO0/pub?gid=384137789&single=true&output=csv';
+
+    let dadosGlobais = [];
+    let graficoStatus = null;
+
+    async function carregarDados() {
+        try {
+            const response = await fetch(csvUrl);
+            
+            if (!response.ok) {
+                throw new Error(`O Google recusou a conexão. Código do erro: ${response.status}`);
+            }
+            
+            const textoCSV = await response.text();
+            
+            if (textoCSV.trim().startsWith('<!DOCTYPE html>')) {
+                throw new Error('O Google retornou uma página de login em vez dos dados. Verifique as políticas de compartilhamento da empresa.');
+            }
+
+            Papa.parse(textoCSV, {
+                header: true,
+                skipEmptyLines: true,
+                complete: function(results) {
+                    dadosGlobais = results.data.filter(row => row['Chamado'] && row['Chamado'].trim() !== ''); 
+                    
+                    if(dadosGlobais.length === 0) {
+                        mostrarErro('A planilha foi lida, mas nenhum dado foi encontrado. Verifique as colunas.');
+                        return;
+                    }
+
+                    document.getElementById('mensagemSucesso').style.display = 'block';
+                    setTimeout(() => { document.getElementById('mensagemSucesso').style.display = 'none'; }, 3000);
+
+                    preencherFiltro(dadosGlobais);
+                    processarDados(dadosGlobais);
+                }
+            });
+        } catch (error) {
+            mostrarErro(`Bloqueio do Navegador ou Rede: ${error.message}. (Dica: Se estiver abrindo o arquivo direto no PC, tente hospedá-lo no GitHub Pages ou Vercel).`);
+        }
+    }
+
+    function mostrarErro(mensagem) {
+        const divErro = document.getElementById('mensagemErro');
+        divErro.innerText = '⚠️ ' + mensagem;
+        divErro.style.display = 'block';
+        console.error(mensagem);
+    }
+
+    function preencherFiltro(data) {
+        const select = document.getElementById('filtroProprietario');
+        const proprietarios = [...new Set(data.map(item => item['Proprietário']).filter(p => p && p.trim() !== ''))].sort();
+        
+        proprietarios.forEach(prop => {
+            const option = document.createElement('option');
+            option.value = prop;
+            option.textContent = prop;
+            select.appendChild(option);
+        });
+    }
+
+    function aplicarFiltro() {
+        const proprietarioSelecionado = document.getElementById('filtroProprietario').value;
+        
+        if (proprietarioSelecionado === 'Todos') {
+            processarDados(dadosGlobais);
+        } else {
+            const dadosFiltrados = dadosGlobais.filter(row => row['Proprietário'] === proprietarioSelecionado);
+            processarDados(dadosFiltrados);
+        }
+    }
+
+    function processarDados(data) {
+        let totalChamados = 0;
+        let totalHoras = 0;
+        let somaDiasSLA = 0;
+        let qtdConcluidosComData = 0;
+        
+        const contagemStatus = {};
+
+        data.forEach(row => {
+            totalChamados++;
+
+            let horasStr = row['Tempo (h)'] ? row['Tempo (h)'].replace(',', '.') : '0';
+            let horas = parseFloat(horasStr);
+            if (!isNaN(horas)) {
+                totalHoras += horas;
+            }
+
+            let status = row['Status'] || 'Sem Status';
+            status = status.trim();
+            if (contagemStatus[status]) {
+                contagemStatus[status]++;
+            } else {
+                contagemStatus[status] = 1;
+            }
+
+            if (status === 'Concluída' && row['Data de início'] && row['Data de término']) {
+                const partesInicio = row['Data de início'].split('/');
+                const partesTermino = row['Data de término'].split('/');
+                
+                if(partesInicio.length === 3 && partesTermino.length === 3) {
+                    const dataInicio = new Date(partesInicio[2], partesInicio[1] - 1, partesInicio[0]);
+                    const dataTermino = new Date(partesTermino[2], partesTermino[1] - 1, partesTermino[0]);
+                    
+                    if (!isNaN(dataInicio.getTime()) && !isNaN(dataTermino.getTime())) {
+                        const diffTempo = Math.abs(dataTermino - dataInicio);
+                        const diffDias = Math.ceil(diffTempo / (1000 * 60 * 60 * 24)); 
+                        
+                        somaDiasSLA += diffDias;
+                        qtdConcluidosComData++;
+                    }
+                }
+            }
+        });
+
+        document.getElementById('kpi-total').innerText = totalChamados;
+        document.getElementById('kpi-horas').innerText = totalHoras.toFixed(1).replace('.', ',') + 'h';
+        
+        if (qtdConcluidosComData > 0) {
+            const slaMedio = somaDiasSLA / qtdConcluidosComData;
+            document.getElementById('kpi-sla').innerText = slaMedio.toFixed(1).replace('.', ',') + ' dias';
+        } else {
+            document.getElementById('kpi-sla').innerText = '-';
+        }
+
+        renderizarGrafico(contagemStatus);
+    }
+
+    function renderizarGrafico(contagemStatus) {
+        const ctx = document.getElementById('statusChart').getContext('2d');
+        
+        const labels = Object.keys(contagemStatus).sort((a, b) => contagemStatus[b] - contagemStatus[a]);
+        const values = labels.map(label => contagemStatus[label]);
+
+        if (graficoStatus) {
+            graficoStatus.destroy();
+        }
+
+        const cores = ['#1e3a8a', '#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#6b7280', '#8b5cf6'];
+
+        graficoStatus = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: labels,
+                datasets: [{
+                    label: 'Quantidade de Chamados',
+                    data: values,
+                    backgroundColor: cores,
+                    borderWidth: 0,
+                    borderRadius: 4
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false },
+                    tooltip: {
+                        callbacks: {
+                            label: function(context) {
+                                return ` ${context.raw} chamados`;
+                            }
+                        }
+                    }
+                },
+                scales: {
+                    y: { 
+                        beginAtZero: true,
+                        ticks: { stepSize: 1 }
+                    }
+                }
+            }
+        });
+    }
+
+    // Iniciar o carregamento ao abrir a página
+    carregarDados();
+</script>
+
+</body>
+</html>
